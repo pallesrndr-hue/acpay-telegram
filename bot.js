@@ -1,98 +1,163 @@
-
 require("dotenv").config();
-const TelegramBot = require("node-telegram-bot-api");
-const fs = require("fs");
-const path = require("path");
 
+const express = require("express");
+const { Pool } = require("pg");
+
+const app = express();
+app.use(express.json());
+
+const TOKEN = process.env.BOT_TOKEN;
 const ADMIN_ID = Number(process.env.ADMIN_ID);
+const SECRET = process.env.WEBHOOK_SECRET;
+const PORT = process.env.PORT || 3000;
 
-if (!process.env.BOT_TOKEN || !ADMIN_ID) {
-    throw new Error("Check BOT_TOKEN and ADMIN_ID in .env");
+if (!TOKEN || !ADMIN_ID || !SECRET || !process.env.DATABASE_URL) {
+  throw new Error("Missing environment variables");
 }
 
-const bot = new TelegramBot(process.env.BOT_TOKEN, {
-    polling: true
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL
 });
 
-const file = path.join(__dirname, "users.json");
+async function telegram(method, data) {
+  const response = await fetch(
+    `https://api.telegram.org/bot${TOKEN}/${method}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data)
+    }
+  );
 
-let users = new Set(
-    fs.existsSync(file)
-        ? JSON.parse(fs.readFileSync(file, "utf8"))
-        : []
-);
+  const result = await response.json();
 
-function saveUsers() {
-    fs.writeFileSync(file, JSON.stringify([...users]));
+  if (!result.ok) {
+    throw new Error(result.description);
+  }
+
+  return result.result;
 }
 
-bot.onText(/^\/start$/, async (msg) => {
-    if (msg.chat.type !== "private") return;
+async function send(chat_id, text) {
+  return telegram("sendMessage", { chat_id, text });
+}
 
-    users.add(msg.chat.id);
-    saveUsers();
+app.get("/", (req, res) => {
+  res.send("ACPay Telegram Bot is running!");
+});
 
-    await bot.sendMessage(
-        msg.chat.id,
+app.post("/webhook", async (req, res) => {
+  if (
+    req.get("X-Telegram-Bot-Api-Secret-Token") !== SECRET
+  ) {
+    return res.sendStatus(403);
+  }
+
+  res.sendStatus(200);
+
+  try {
+    const update = req.body;
+
+    if (update.callback_query) {
+      await telegram("answerCallbackQuery", {
+        callback_query_id: update.callback_query.id,
+        text: "Thank you for your reaction!"
+      });
+      return;
+    }
+
+    const msg = update.message;
+
+    if (!msg || msg.chat.type !== "private") return;
+
+    const id = msg.chat.id;
+
+    if (msg.text === "/start") {
+      await pool.query(
+        "INSERT INTO subscribers(chat_id) VALUES($1) ON CONFLICT DO NOTHING",
+        [id]
+      );
+
+      await send(
+        id,
         "Welcome to ACPay.online!\nYou will receive official updates here."
-    );
-});
+      );
+      return;
+    }
 
-bot.onText(/^\/stop$/, async (msg) => {
-    users.delete(msg.chat.id);
-    saveUsers();
-    await bot.sendMessage(msg.chat.id, "You have unsubscribed.");
-});
+    if (msg.text === "/stop") {
+      await pool.query(
+        "DELETE FROM subscribers WHERE chat_id=$1",
+        [id]
+      );
 
-bot.on("message", async (msg) => {
-    if (msg.chat.type !== "private") return;
+      await send(id, "You have unsubscribed.");
+      return;
+    }
+
     if (msg.from.id !== ADMIN_ID) return;
     if (msg.text?.startsWith("/")) return;
+
+    const { rows } = await pool.query(
+      "SELECT chat_id FROM subscribers"
+    );
 
     let sent = 0;
     let failed = 0;
 
-    for (const id of [...users]) {
-        if (id === msg.chat.id) continue;
+    for (const user of rows) {
+      if (Number(user.chat_id) === id) continue;
 
-        try {
-            await bot.copyMessage(
-                id,
-                msg.chat.id,
-                msg.message_id,
-                {
-                    reply_markup: {
-                        inline_keyboard: [[
-                            { text: "❤️", callback_data: "heart" },
-                            { text: "👍", callback_data: "like" },
-                            { text: "🔥", callback_data: "fire" }
-                        ]]
-                    }
-                }
-            );
-            sent++;
-        } catch (error) {
-            failed++;
-        }
+      try {
+        await telegram("copyMessage", {
+          chat_id: user.chat_id,
+          from_chat_id: id,
+          message_id: msg.message_id,
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: "❤️", callback_data: "heart" },
+                { text: "👍", callback_data: "like" },
+                { text: "🔥", callback_data: "fire" }
+              ]
+            ]
+          }
+        });
 
-        await new Promise(r => setTimeout(r, 100));
+        sent++;
+      } catch {
+        failed++;
+      }
+
+      await new Promise(r => setTimeout(r, 100));
     }
 
-    await bot.sendMessage(
-        msg.chat.id,
-        `Broadcast completed!\nSent: ${sent}\nFailed: ${failed}`
+    await send(
+      id,
+      `Broadcast completed!\nSent: ${sent}\nFailed: ${failed}`
     );
+
+  } catch (error) {
+    console.error("Bot error:", error.message);
+  }
 });
 
-bot.on("callback_query", async (query) => {
-    await bot.answerCallbackQuery(query.id, {
-        text: "Thank you for your reaction!"
-    });
+async function start() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS subscribers (
+      chat_id BIGINT PRIMARY KEY,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+
+  console.log("Neon database connected!");
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log("ACPay Telegram Bot is running!");
+  });
+}
+
+start().catch(error => {
+  console.error(error.message);
+  process.exit(1);
 });
-
-bot.on("polling_error", (error) => {
-    console.error("Polling error:", error.response?.body?.description || error.code);
-});
-
-console.log("ACPay Telegram Bot is running!");
-
