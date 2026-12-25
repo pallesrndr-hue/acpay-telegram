@@ -132,6 +132,47 @@ app.post("/webhook", async (req, res) => {
       return;
     }
 if (msg.from.id !== ADMIN_ID) return;
+if (msg.text === "/userlist") {
+  const { rows } = await pool.query(
+    "SELECT chat_id, created_at FROM subscribers WHERE chat_id <> $1 ORDER BY created_at DESC",
+    [ADMIN_ID]
+  );
+
+  if (!rows.length) {
+    await send(id, "No subscribers found.");
+    return;
+  }
+
+  await send(id, `👥 Total Subscribers: ${rows.length}`);
+
+  for (const user of rows) {
+    let name = "Unavailable";
+    let username = "Unavailable";
+
+    try {
+      const chat = await telegram("getChat", {
+        chat_id: user.chat_id
+      });
+
+      name = [chat.first_name, chat.last_name]
+        .filter(Boolean).join(" ") || "Unavailable";
+
+      username = chat.username
+        ? `@${chat.username}` : "Not set";
+    } catch {}
+
+    await send(id,
+      `👤 Name: ${name}\n` +
+      `🔗 Username: ${username}\n` +
+      `🆔 Telegram ID: ${user.chat_id}\n` +
+      `📅 Joined: ${new Date(user.created_at).toLocaleString("en-IN", {
+        timeZone: "Asia/Kolkata"
+      })}`
+    );
+  }
+
+  return;
+}
 
 if (["/users", "/today", "/stats"].includes(msg.text)) {
 
