@@ -57,14 +57,29 @@ app.post("/webhook", async (req, res) => {
 
   try {
     const update = req.body;
-
     if (update.callback_query) {
-      await telegram("answerCallbackQuery", {
-        callback_query_id: update.callback_query.id,
-        text: "Thank you for your reaction!"
-      });
-      return;
-    }
+  const q = update.callback_query;
+
+  if (
+    q.message?.chat?.type === "private" &&
+    q.message.chat.id === q.from.id &&
+    ["heart", "like", "fire"].includes(q.data)
+  ) {
+    await pool.query(`
+      INSERT INTO reactions (chat_id, message_id, emoji)
+      VALUES ($1, $2, $3)
+      ON CONFLICT (chat_id, message_id)
+      DO UPDATE SET emoji = EXCLUDED.emoji
+    `, [q.from.id, q.message.message_id, q.data]);
+  }
+
+  await telegram("answerCallbackQuery", {
+    callback_query_id: q.id,
+    text: "Thank you for your reaction!"
+  });
+
+  return;
+}
 
     const msg = update.message;
 
@@ -94,9 +109,110 @@ app.post("/webhook", async (req, res) => {
       await send(id, "You have unsubscribed.");
       return;
     }
+if (msg.from.id !== ADMIN_ID) return;
 
-    if (msg.from.id !== ADMIN_ID) return;
-    if (msg.text?.startsWith("/")) return;
+if (["/users", "/today", "/stats"].includes(msg.text)) {
+
+  const { rows: stats } = await pool.query(`
+    SELECT
+      COUNT(*) AS total,
+      COUNT(*) FILTER (
+        WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date =
+        (NOW() AT TIME ZONE 'Asia/Kolkata')::date
+      ) AS today,
+      COUNT(*) FILTER (
+        WHERE created_at >= NOW() - INTERVAL '7 days'
+      ) AS weekly
+    FROM subscribers
+    WHERE chat_id <> $1
+  `, [ADMIN_ID]);
+
+  const s = stats[0];
+
+  if (msg.text === "/users") {
+    await send(id, `👥 Total Subscribers: ${s.total}`);
+  }
+
+  if (msg.text === "/today") {
+    await send(id, `📅 Today's Subscribers: ${s.today}`);
+  }
+
+  if (msg.text === "/stats") {
+    await send(id,
+      `📊 ACPay Statistics\n\n` +
+      `👥 Total Subscribers: ${s.total}\n` +
+      `📅 Today Joined: ${s.today}\n` +
+      `📈 Last 7 Days: ${s.weekly}`
+    );
+  }
+
+  return;
+}
+if (msg.text === "/reactions") {
+  const { rows } = await pool.query(`
+    SELECT
+      COUNT(*) FILTER (WHERE emoji = 'heart') AS hearts,
+      COUNT(*) FILTER (WHERE emoji = 'like') AS likes,
+      COUNT(*) FILTER (WHERE emoji = 'fire') AS fires
+    FROM reactions
+  `);
+
+  const r = rows[0];
+
+  await send(id,
+    `📊 ACPay Reactions\n\n` +
+    `❤️ Hearts: ${r.hearts}\n` +
+    `👍 Likes: ${r.likes}\n` +
+    `🔥 Fires: ${r.fires}`
+  );
+
+  return;
+}
+
+if (msg.text === "/help") {
+  await send(id,
+    "⚙️ ACPay Admin Commands\n\n" +
+    "/users - Total Subscribers\n" +
+    "/today - Today's Subscribers\n" +
+    "/stats - Complete Statistics\n" +
+    "/reactions - Total Reactions\n" +
+"/lastupdate - Last Broadcast Report\n" +
+    "/help - Admin Commands"
+  );
+  return;
+}
+if (msg.text === "/lastupdate") {
+  const { rows } = await pool.query(`
+    SELECT sent, failed, created_at
+    FROM broadcast_history
+    ORDER BY id DESC
+    LIMIT 1
+  `);
+
+  if (!rows.length) {
+    await send(id, "No broadcast history available.");
+    return;
+  }
+
+  const b = rows[0];
+
+  const date = new Date(b.created_at).toLocaleString(
+    "en-IN",
+    { timeZone: "Asia/Kolkata" }
+  );
+
+  await send(id,
+    `📢 Last Broadcast\n\n` +
+    `📅 Date & Time: ${date}\n` +
+    `✅ Sent: ${b.sent}\n` +
+    `❌ Failed: ${b.failed}`
+  );
+
+  return;
+}
+
+if (msg.text?.startsWith("/")) return;
+  
 
     const { rows } = await pool.query(
       "SELECT chat_id FROM subscribers"
@@ -131,6 +247,10 @@ app.post("/webhook", async (req, res) => {
 
       await new Promise(r => setTimeout(r, 100));
     }
+        await pool.query(
+      "INSERT INTO broadcast_history (sent, failed) VALUES ($1, $2)",
+      [sent, failed]
+    );
 
     await send(
       id,
@@ -149,6 +269,24 @@ async function start() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     )
   `);
+  await pool.query(`
+  CREATE TABLE IF NOT EXISTS reactions (
+    chat_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL,
+    emoji TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (chat_id, message_id)
+  )
+`);
+
+await pool.query(`
+  CREATE TABLE IF NOT EXISTS broadcast_history (
+    id BIGSERIAL PRIMARY KEY,
+    sent INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  )
+`);
 
   console.log("Neon database connected!");
 
