@@ -36,14 +36,13 @@ async function telegram(method, data) {
       const code = error.cause?.code || error.name;
 
       console.error("Telegram connection:", method, code);
-
-      const retryable = [
-        "UND_ERR_CONNECT_TIMEOUT",
-        "ECONNREFUSED",
-        "EAI_AGAIN",
-        "ENETUNREACH"
-      ].includes(code);
-
+const retryable = [
+  "UND_ERR_CONNECT_TIMEOUT",
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "ENETUNREACH"
+].includes(code);
       if (!retryable || attempt === 3) throw error;
 
       await new Promise(r => setTimeout(r, 2000));
