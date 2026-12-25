@@ -18,24 +18,46 @@ if (!TOKEN || !ADMIN_ID || !SECRET || !process.env.DATABASE_URL) {
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL
 });
-
 async function telegram(method, data) {
-  const response = await fetch(
-    `https://api.telegram.org/bot${TOKEN}/${method}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data)
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let response;
+
+    try {
+      response = await fetch(
+        `https://api.telegram.org/bot${TOKEN}/${method}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+          signal: AbortSignal.timeout(15000)
+        }
+      );
+    } catch (error) {
+      const code = error.cause?.code || error.name;
+
+      console.error("Telegram connection:", method, code);
+
+      const retryable = [
+        "UND_ERR_CONNECT_TIMEOUT",
+        "ECONNREFUSED",
+        "EAI_AGAIN",
+        "ENETUNREACH"
+      ].includes(code);
+
+      if (!retryable || attempt === 3) throw error;
+
+      await new Promise(r => setTimeout(r, 2000));
+      continue;
     }
-  );
 
-  const result = await response.json();
+    const result = await response.json();
 
-  if (!result.ok) {
-    throw new Error(result.description);
+    if (!result.ok) {
+      throw new Error(result.description);
+    }
+
+    return result.result;
   }
-
-  return result.result;
 }
 
 async function send(chat_id, text) {
